@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NZ Payment Claim Date Calculator</title>
+<meta name="description" content="Work out the 20th working day after a New Zealand construction payment claim is served. Holidays and regional anniversary days included.">
+<style>
+:root { color-scheme: dark; --bg: #07090D; --card: #10141C; --line: #2A313E; --text: #EEF1F6; --muted: #A7B0C0; --amber: #FBBF24; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+h1 { font-size: 17px; line-height: 1.25; margin: 0 0 12px; }
+h1 b { display: inline-block; width: 9px; height: 9px; background: var(--amber); margin-right: 8px; }
+.calc { padding: 16px; }
+label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+input, select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.row { display: grid; grid-template-columns: 1fr 104px; gap: 10px; margin-bottom: 10px; }
+.field { margin-bottom: 10px; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+input::-webkit-calendar-picker-indicator:focus-visible { outline: 3px solid var(--amber); }
+.results { margin-top: 2px; }
+.result { border: 1px solid var(--line); border-left: 4px solid var(--amber); border-radius: 8px; background: var(--card); padding: 8px 12px; margin-bottom: 8px; }
+.result span { display: block; font-size: 12px; color: var(--muted); }
+.result strong { display: block; font-size: 20px; color: var(--amber); }
+.contract { margin: 0 0 10px; font-size: 13px; }
+.note, .error { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+.error { border: 1px solid var(--amber); border-radius: 8px; padding: 10px 12px; color: var(--text); }
+h2 { font-size: 13px; margin: 12px 0 4px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+li span:last-child { color: var(--muted); text-align: right; white-space: nowrap; }
+details { margin-top: 8px; font-size: 13px; }
+summary { cursor: pointer; color: var(--amber); }
+details ul { margin-top: 4px; }
+a { color: var(--amber); }
+.foot { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+.foot a { color: var(--muted); }
+[hidden] { display: none !important; }
+main { max-width: 460px; margin: 0 auto; }
+h1 { font-size: 22px; }
+.intro { margin: 0 0 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="calc">
+<h1><b></b>NZ Payment Claim Date Calculator</h1>
+<p class="intro">You've got a claim out, or one's just landed. Pick the day it was served and where you're working. You'll see when the payment schedule's due, when payment's due, and every day we didn't count.</p>
+<form id="form" novalidate>
+  <div class="row">
+    <div><label for="served">Claim served on</label><input type="date" id="served" min="2026-01-01" max="2027-12-31" required></div>
+    <div><label for="days">Working days</label><input type="number" id="days" min="1" max="200" step="1" value="20" inputmode="numeric" required></div>
+  </div>
+  <div class="field"><label for="region">Where the work is (anniversary day)</label><select id="region"></select></div>
+</form>
+<p class="error" id="error" role="alert" hidden></p>
+<div class="results" id="results" aria-live="polite">
+  <div class="result"><span>Payment schedule due</span><strong id="schedule"></strong></div>
+  <div class="result"><span>Payment due</span><strong id="payment"></strong></div>
+  <p class="contract">If your contract sets a different time, the contract comes first.</p>
+  <p class="note" id="noregion" hidden>No anniversary day is counted. Choose the region where the work is.</p>
+  <h2 id="skippedTitle"></h2>
+  <ul id="skipped"></ul>
+  <details id="all"><summary>Show every skipped day</summary><ul id="allList"></ul></details>
+</div>
+<p class="foot">General information, not legal advice. The contract comes first. The defaults come from the Construction Contracts Act 2002, sections 5, 18 and 22.</p>
+<p class="foot">Built by <a href="https://cmpc.co.nz/?src=github-payment-dates">CMPC</a>. Got a question? Email us at <a href="mailto:info@cmpc.co.nz">info@cmpc.co.nz</a>. Follow CMPC on <a href="https://www.linkedin.com/company/146664260/">LinkedIn</a>, <a href="https://www.youtube.com/@cmpc-nz">YouTube</a>, <a href="https://www.facebook.com/profile.php?id=61596799557781">Facebook</a></p>
+</main>
+<script>
+(() => {
+// NZ working-day counter for payment claims (Construction Contracts Act 2002, s 5).
+// Dates are plain calendar dates, written YYYY-MM-DD. All arithmetic is in UTC,
+// so the time zone of the computer never moves a date.
+
+const CONFIRMED_FROM = '2026-01-01';
+const CONFIRMED_THROUGH = '2027-12-31';
+const MAX_DAYS = 200;
+
+const REGIONS = [
+  { id: '', name: 'No region (no anniversary day)', short: 'No region' },
+  { id: 'auckland', name: 'Auckland, Northland, Waikato, Bay of Plenty, Gisborne', menu: 'Auckland, Northland, Waikato, BoP, Gisborne', short: 'Auckland' },
+  { id: 'taranaki', name: 'Taranaki', short: 'Taranaki' },
+  { id: 'hawkes-bay', name: "Hawke's Bay", short: "Hawke's Bay" },
+  { id: 'wellington', name: 'Wellington, Manawatu, Whanganui', short: 'Wellington' },
+  { id: 'marlborough', name: 'Marlborough', short: 'Marlborough' },
+  { id: 'nelson', name: 'Nelson, Tasman, Buller', short: 'Nelson' },
+  { id: 'canterbury', name: 'Canterbury', short: 'Canterbury' },
+  { id: 'south-canterbury', name: 'South Canterbury', short: 'South Canterbury' },
+  { id: 'westland', name: 'Westland', short: 'Westland' },
+  { id: 'otago', name: 'Otago', short: 'Otago' },
+  { id: 'southland', name: 'Southland', short: 'Southland' },
+  { id: 'chatham', name: 'Chatham Islands', short: 'Chatham Islands' },
+];
+
+// Observed dates of the national holidays.
+const NATIONAL_HOLIDAYS = {
+  '2026-02-06': 'Waitangi Day',
+  '2026-04-03': 'Good Friday',
+  '2026-04-06': 'Easter Monday',
+  '2026-04-25': 'Anzac Day',
+  '2026-04-27': 'Anzac Day (Monday observed)',
+  '2026-06-01': "King's Birthday",
+  '2026-07-10': 'Matariki',
+  '2026-10-26': 'Labour Day',
+  '2027-02-06': 'Waitangi Day',
+  '2027-02-08': 'Waitangi Day (Monday observed)',
+  '2027-03-26': 'Good Friday',
+  '2027-03-29': 'Easter Monday',
+  '2027-04-25': 'Anzac Day',
+  '2027-04-26': 'Anzac Day (Monday observed)',
+  '2027-06-07': "King's Birthday",
+  '2027-06-25': 'Matariki',
+  '2027-10-25': 'Labour Day',
+};
+
+const ANNIVERSARY_DAYS = {
+  auckland: ['2026-01-26', '2027-02-01'],
+  taranaki: ['2026-03-09', '2027-03-08'],
+  'hawkes-bay': ['2026-10-23', '2027-10-22'],
+  wellington: ['2026-01-19', '2027-01-25'],
+  marlborough: ['2026-11-02', '2027-11-01'],
+  nelson: ['2026-02-02', '2027-02-01'],
+  canterbury: ['2026-11-13', '2027-11-12'],
+  'south-canterbury': ['2026-09-28', '2027-09-27'],
+  westland: ['2026-11-30', '2027-11-29'],
+  otago: ['2026-03-23', '2027-03-22'],
+  southland: ['2026-04-07', '2027-03-30'],
+  chatham: ['2026-11-30', '2027-11-29'],
+};
+
+const DAY_MS = 86400000;
+
+function toTime(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso));
+  if (m) {
+    const t = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+    if (toISO(t) === iso) return t;
+  }
+  throw new RangeError('Enter a real date.');
+}
+
+function toISO(time) {
+  return new Date(time).toISOString().slice(0, 10);
+}
+
+function regionOf(id) {
+  const region = REGIONS.find((r) => r.id === id);
+  if (!region) throw new RangeError('Unknown region.');
+  return region;
+}
+
+// Why a date is not a working day, or null if it is one.
+function nonWorkingReason(iso, regionId = '') {
+  const time = toTime(iso);
+  const region = regionOf(regionId);
+  const monthDay = iso.slice(5);
+  if (monthDay >= '12-24' || monthDay <= '01-05') {
+    return { kind: 'summer', label: '24 December to 5 January' };
+  }
+  const weekday = new Date(time).getUTCDay();
+  if (weekday === 6) return { kind: 'weekend', label: 'Saturday' };
+  if (weekday === 0) return { kind: 'weekend', label: 'Sunday' };
+  if (Object.hasOwn(NATIONAL_HOLIDAYS, iso)) {
+    return { kind: 'holiday', label: NATIONAL_HOLIDAYS[iso] };
+  }
+  if (region.id && ANNIVERSARY_DAYS[region.id].includes(iso)) {
+    return { kind: 'holiday', label: `${region.short} anniversary day` };
+  }
+  return null;
+}
+
+/**
+ * The date of the Nth working day after the day the claim is served.
+ * The day of service is day zero. Throws a RangeError with a plain message
+ * for bad input, or when the count would leave the confirmed dates.
+ */
+function addWorkingDays(served, days = 20, regionId = '') {
+  let time = toTime(served);
+  regionOf(regionId);
+  if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
+    throw new RangeError(`Enter a whole number of working days from 1 to ${MAX_DAYS}.`);
+  }
+  if (served < CONFIRMED_FROM) {
+    throw new RangeError('Dates before 1 January 2026 are not supported.');
+  }
+  const tooLate =
+    'This count runs past 31 December 2027. 2028 anniversary day dates are not officially published yet, so no date is given.';
+  if (served > CONFIRMED_THROUGH) throw new RangeError(tooLate);
+
+  const skipped = [];
+  let counted = 0;
+  let iso = served;
+  while (counted < days) {
+    time += DAY_MS;
+    iso = toISO(time);
+    if (iso > CONFIRMED_THROUGH) throw new RangeError(tooLate);
+    const reason = nonWorkingReason(iso, regionId);
+    if (reason) skipped.push({ date: iso, ...reason });
+    else counted += 1;
+  }
+  return { date: iso, served, days, region: regionId, skipped };
+}
+
+const $ = (id) => document.getElementById(id);
+const store = globalThis.chrome?.storage?.local;
+
+const long = new Intl.DateTimeFormat('en-NZ', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const short = new Intl.DateTimeFormat('en-NZ', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const show = (format, iso) => format.format(new Date(`${iso}T00:00:00Z`)).replace(/,/g, '');
+
+function row(label, value) {
+  const li = document.createElement('li');
+  for (const text of [label, value]) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    li.append(span);
+  }
+  return li;
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function summary(skipped) {
+  const rows = [];
+  const weekends = skipped.filter((s) => s.kind === 'weekend').length;
+  if (weekends) rows.push(row('Saturdays and Sundays', count(weekends, 'day')));
+  const summer = skipped.filter((s) => s.kind === 'summer');
+  if (summer.length) {
+    const first = show(short, summer[0].date);
+    const last = show(short, summer[summer.length - 1].date);
+    rows.push(row('24 December to 5 January', first === last ? first : `${first} to ${last}`));
+  }
+  for (const s of skipped.filter((x) => x.kind === 'holiday')) rows.push(row(s.label, show(short, s.date)));
+  return rows;
+}
+
+function render() {
+  const served = $('served').value;
+  const days = Number($('days').value);
+  const region = $('region').value;
+  let result;
+  try {
+    result = addWorkingDays(served, days, region);
+  } catch (error) {
+    $('error').textContent = error.message;
+    $('error').hidden = false;
+    $('results').hidden = true;
+    return;
+  }
+  $('error').hidden = true;
+  $('results').hidden = false;
+  $('schedule').textContent = show(long, result.date);
+  $('payment').textContent = show(long, result.date);
+  $('noregion').hidden = region !== '';
+  $('skippedTitle').textContent = `${count(result.skipped.length, 'day')} skipped`;
+  $('skipped').replaceChildren(...summary(result.skipped));
+  $('allList').replaceChildren(...result.skipped.map((s) => row(show(short, s.date), s.label)));
+  $('all').hidden = result.skipped.length === 0;
+}
+
+function today() {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+for (const r of REGIONS) $('region').add(new Option(r.menu ?? r.name, r.id));
+$('served').value = today();
+$('form').addEventListener('submit', (event) => event.preventDefault());
+$('served').addEventListener('input', render);
+$('days').addEventListener('input', render);
+$('region').addEventListener('input', () => {
+  store?.set({ region: $('region').value });
+  render();
+});
+render();
+store?.get('region').then(({ region }) => {
+  if (REGIONS.some((r) => r.id === region)) {
+    $('region').value = region;
+    render();
+  }
+});
+})();
+</script>
+</body>
+</html>
